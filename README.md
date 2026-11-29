@@ -80,6 +80,10 @@ Apps send to port 25 of the container, without TLS. Keep the port inside a Docke
 | `MAX_MESSAGE_SIZE` | `26214400` | Largest message in bytes, up to 36480000 |
 | `DATA_DIR` | `/data` | Folder for the session and the state |
 
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to contribute and how the project is maintained.
+
 ## License
 
 Copyright © Iven Schlösser. Proton Mail Forwarder is free software, licensed under the [GNU General Public License v3.0 only](LICENSE). You may use, modify and redistribute it. Anyone distributing a modified version must release it under the same license and make its source code available.

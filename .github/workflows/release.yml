@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: The new version, such as 1.5.0
+        description: The new version, such as 1.5.0 or 2.0.0-rc.1
         required: true
         type: string
   workflow_call:
@@ -20,7 +20,13 @@ concurrency:
   group: release
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+    with:
+      ref: ${{ github.ref_type == 'branch' && 'main' || '' }}
+
   tag:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -38,7 +44,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
             sh .github/scripts/changelog.sh notes "${GITHUB_REF_NAME#v}" > /dev/null
             echo "name=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
             exit 0
@@ -49,7 +55,7 @@ jobs:
           fi
           if [ -z "$VERSION" ]; then
             unreleased=$(awk '/^## \[Unreleased\]/ { on = 1; next } on && /^(## \[|\[[^]]+\]: )/ { exit } on && NF' CHANGELOG.md)
-            if ! grep -qE '^- (alpine|go|proton-bridge) ' <<< "$unreleased" || grep -qvxE -e '### Dependencies' -e '- [^ ]+ [^ ]+ -> [^ ]+( \(#[0-9, #]+\))?' <<< "$unreleased"; then
+            if ! grep -qE '^- (alpine|go|proton-bridge) ' <<< "$unreleased" || grep -qvxE -e '### Changed' -e '- [^ ]+ [^ ]+ -> [^ ]+( \(#[0-9, #]+\))?' <<< "$unreleased"; then
               echo "Unreleased has no update of Alpine, Go or Proton Mail Bridge, or lists more than dependencies, so it waits for the next release."
               exit 0
             fi
@@ -63,7 +69,7 @@ jobs:
           sh .github/scripts/changelog.sh release "$VERSION"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "chore: release $VERSION" CHANGELOG.md
+          git diff --quiet CHANGELOG.md || git commit -m "chore: release $VERSION" CHANGELOG.md
           git tag -a "v$VERSION" -m "v$VERSION"
           git push --atomic origin HEAD:main "v$VERSION"
           echo "name=v$VERSION" >> "$GITHUB_OUTPUT"
@@ -74,7 +80,9 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: ./.github/workflows/ci.yml
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/build-publish.yml
     with:
       tag: ${{ needs.tag.outputs.name }}
     secrets: inherit

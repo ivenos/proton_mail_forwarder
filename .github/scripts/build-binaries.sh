@@ -30,6 +30,9 @@ printf '%s\n' "$modules" | {
             cat "$file"
             found=1
         done
-        [ -n "$found" ] || { echo "build-binaries: no license text for $name" >&2; exit 1; }
+        [ -n "$found" ] || {
+            echo "build-binaries: no license text for $name" >&2
+            exit 1
+        }
     done
-} > "$out/THIRD_PARTY_NOTICES"
+} >"$out/THIRD_PARTY_NOTICES"

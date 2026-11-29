@@ -54,10 +54,7 @@ jobs:
   test:
     needs: sync
     if: needs.sync.outputs.sha != ''
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/ci.yml
+    uses: ./.github/workflows/test.yml
     with:
       ref: ${{ needs.sync.outputs.sha }}
 
@@ -81,5 +78,7 @@ jobs:
     permissions:
       contents: write
       packages: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/release.yml
     secrets: inherit

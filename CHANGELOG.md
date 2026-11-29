@@ -1,16 +1,22 @@
 # Changelog
 
-All notable changes to this project are documented in this file, in the format of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Dependencies
+### Changed
 
 - golang.org/x/net v0.62.0 -> v0.63.0
 
+### Added
+
+- Images list their packages and carry a signed record of their build.
+
 ## [1.1.1] - 2026-11-17
 
-### Dependencies
+### Changed
 
 - golang.org/x/term v0.47.0 -> v0.48.0 (#6)
 - github.com/emersion/go-smtp v0.25.1 -> v0.26.0 (#7)
@@ -18,9 +24,12 @@ All notable changes to this project are documented in this file, in the format o
 
 ## [1.1.0] - 2026-11-12
 
-### Added
+### Changed
 
-- Apps can send from addresses with umlauts or other characters outside ASCII.
+- github.com/emersion/go-smtp v0.25.0 -> v0.25.1 (#3)
+- golang.org/x/sys v0.49.0 -> v0.50.0 (#4)
+- alpine 3.24.3 -> 3.24.4 (#5)
+- go 1.27.3 -> 1.27.4 (#5)
 
 ### Fixed
 
@@ -35,12 +44,9 @@ All notable changes to this project are documented in this file, in the format o
 - Pressing Ctrl-C at the password prompt no longer leaves the terminal without echo.
 - `logout` no longer blames Proton when the data folder cannot be used.
 
-### Dependencies
+### Added
 
-- github.com/emersion/go-smtp v0.25.0 -> v0.25.1 (#3)
-- golang.org/x/sys v0.49.0 -> v0.50.0 (#4)
-- alpine 3.24.3 -> 3.24.4 (#5)
-- go 1.27.3 -> 1.27.4 (#5)
+- Apps can send from addresses with umlauts or other characters outside ASCII.
 
 ## [1.0.0] - 2026-10-31
 

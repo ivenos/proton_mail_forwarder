@@ -1,0 +1,94 @@
+name: Test
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: The tag or commit to test, empty for the commit of the run
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Check for known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      - name: Run tests
+        run: go test -race ./...
+
+      - name: Build the binaries for the image
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          version=dev
+          case $REF in v*) version="${REF#v}" ;; esac
+          sh .github/scripts/build-binaries.sh "$version" dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ inputs.ref || github.sha }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests
+        run: go test ./...
+
+  integration:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-26.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-${{ inputs.ref || github.sha }}
+          path: dist
+
+      - name: Build image
+        run: docker build -t proton_mail_forwarder:test .
+
+      - name: Run image test
+        run: sh tests/image_test.sh proton_mail_forwarder:test

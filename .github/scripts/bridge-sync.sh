@@ -67,8 +67,8 @@ follow() {
         [ -n "$from" ] || continue
         printf '%s\n' "$proton_deps" | grep -qxF "$from" || continue
         case "$to" in
-            github.com/ProtonMail/*) go mod edit -replace="$from=$to@$ver" ;;
-            *) die "Bridge replaces $from with $to, which is not a Proton module. Check it before following." ;;
+        github.com/ProtonMail/*) go mod edit -replace="$from=$to@$ver" ;;
+        *) die "Bridge replaces $from with $to, which is not a Proton module. Check it before following." ;;
         esac
     done
 
@@ -76,14 +76,14 @@ follow() {
         ours=$(printf '%s\n' "$modules" | awk -v m="$mod" '$1 == m { print $2 }')
         [ -n "$ours" ] || continue
         case "$mod" in
-            github.com/ProtonMail/*) ;;
-            *)
-                if printf '%s\n' "$replaced" | grep -qxF "$mod"; then
-                    printf '%s\n' "$proton_deps" | grep -qxF "$mod" || continue
-                elif [ "$(printf '%s\n%s\n' "$ours" "$ver" | sort -V | tail -n 1)" != "$ver" ]; then
-                    continue
-                fi
-                ;;
+        github.com/ProtonMail/*) ;;
+        *)
+            if printf '%s\n' "$replaced" | grep -qxF "$mod"; then
+                printf '%s\n' "$proton_deps" | grep -qxF "$mod" || continue
+            elif [ "$(printf '%s\n%s\n' "$ours" "$ver" | sort -V | tail -n 1)" != "$ver" ]; then
+                continue
+            fi
+            ;;
         esac
         [ "$ours" = "$ver" ] || go mod edit -require="$mod@$ver"
     done
@@ -100,7 +100,7 @@ while :; do
     [ "$pass" -lt 5 ] || die "go.mod keeps changing"
 done
 
-awk -v v="$new" '/^const bridgeVersion = / { $0 = "const bridgeVersion = \"" v "\"" } { print }' "$main" > "$main.tmp"
+awk -v v="$new" '/^const bridgeVersion = / { $0 = "const bridgeVersion = \"" v "\"" } { print }' "$main" >"$main.tmp"
 mv "$main.tmp" "$main"
 if [ "$new" != "$current" ]; then
     sh .github/scripts/changelog.sh dependency proton-bridge "$current" "$new"
