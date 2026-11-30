@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - golang.org/x/net v0.62.0 -> v0.63.0
+- github.com/quic-go/quic-go v0.59.0 -> v0.59.1
 
 ### Added
 
