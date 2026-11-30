@@ -8,6 +8,7 @@
   "commitMessageAction": "update",
   "minimumReleaseAge": "3 days",
   "minimumReleaseAgeBehaviour": "timestamp-optional",
+  "automerge": true,
   "platformAutomerge": false,
   "automergeStrategy": "squash",
   "rebaseWhen": "behind-base-branch",
@@ -20,6 +21,10 @@
   },
   "packageRules": [
     {
+      "matchUpdateTypes": ["major"],
+      "automerge": false
+    },
+    {
       "matchManagers": ["github-actions"],
       "groupName": "GitHub Actions",
       "commitMessagePrefix": "ci:",
@@ -30,11 +35,13 @@
       "description": "Test tools reach no user, so they get no changelog line.",
       "matchFileNames": ["tests/**"],
       "commitMessagePrefix": "ci:",
+      "automerge": true,
       "postUpgradeTasks": { "commands": [] }
     },
     {
       "matchDepTypes": ["devDependencies", "dependency-groups", "dev-dependencies"],
       "commitMessagePrefix": "ci:",
+      "automerge": true,
       "postUpgradeTasks": { "commands": [] }
     },
     {
@@ -49,26 +56,15 @@
     },
     {
       "matchManagers": ["dockerfile"],
-      "matchUpdateTypes": ["patch"],
-      "automerge": true
+      "matchFileNames": ["!tests/**"],
+      "matchUpdateTypes": ["minor"],
+      "automerge": false
     },
     {
       "description": "Go comes from the toolchain line; the go line is the oldest Go that builds it.",
       "matchManagers": ["gomod"],
       "matchDepTypes": ["golang"],
       "enabled": false
-    },
-    {
-      "matchManagers": ["gomod"],
-      "matchDepTypes": ["toolchain"],
-      "matchUpdateTypes": ["patch"],
-      "automerge": true
-    },
-    {
-      "matchManagers": ["gomod"],
-      "matchDepTypes": ["require"],
-      "matchUpdateTypes": ["minor", "patch"],
-      "automerge": true
     },
     {
       "description": "Followed from Proton Mail Bridge by .github/scripts/bridge-sync.sh.",
@@ -79,6 +75,10 @@
     {
       "matchPackageNames": ["ivenos/proton_mail_forwarder"],
       "enabled": false
+    },
+    {
+      "matchUpdateTypes": ["replacement"],
+      "automerge": false
     }
   ]
 }

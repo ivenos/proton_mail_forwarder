@@ -8,6 +8,11 @@ on:
         required: true
         type: string
   workflow_call:
+    inputs:
+      security-fix:
+        description: Release any dependency update, and fail if something holds it back
+        default: false
+        type: boolean
   push:
     branches: [main]
     paths: [go.mod, Dockerfile]
@@ -43,6 +48,7 @@ jobs:
         id: stamp
         env:
           VERSION: ${{ inputs.version }}
+          SECURITY_FIX: ${{ inputs.security-fix }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
             sh .github/scripts/changelog.sh notes "${GITHUB_REF_NAME#v}" > /dev/null
@@ -54,15 +60,23 @@ jobs:
             exit 1
           fi
           if [ -z "$VERSION" ]; then
-            unreleased=$(awk '/^## \[Unreleased\]/ { on = 1; next } on && /^(## \[|\[[^]]+\]: )/ { exit } on && NF' CHANGELOG.md)
-            if ! grep -qE '^- (alpine|go|proton-bridge) ' <<< "$unreleased" || grep -qvxE -e '### Changed' -e '- [^ ]+ [^ ]+ -> [^ ]+( \(#[0-9, #]+\))?' <<< "$unreleased"; then
-              echo "Unreleased has no update of Alpine, Go or Proton Mail Bridge, or lists more than dependencies, so it waits for the next release."
+            held_back() {
+              [ "$SECURITY_FIX" != true ] || { echo "::error::$1"; exit 1; }
+              echo "$1"
               exit 0
+            }
+            unreleased=$(awk '/^## \[Unreleased\]/ { on = 1; next } on && /^(## \[|\[[^]]+\]: )/ { exit } on && NF' CHANGELOG.md)
+            if [ "$SECURITY_FIX" != true ] && ! grep -qE '^- (alpine|go|proton-bridge) ' <<< "$unreleased"; then
+              held_back "Unreleased has no update of Alpine, Go or Proton Mail Bridge, so it waits for the next release."
+            fi
+            [ -n "$unreleased" ] || held_back "Unreleased is empty."
+            if grep -qvxE -e '### Changed' -e '- [^ ]+ [^ ]+ -> [^ ]+( \(#[0-9, #]+\))?' <<< "$unreleased"; then
+              held_back "Unreleased lists more than dependencies, so it waits for the next release."
             fi
             last=$(awk -F '[][]' '/^## \[[0-9]/ { print $2; exit }' CHANGELOG.md)
             case $last in
-              "") echo "There is no release yet to follow up with a patch."; exit 0 ;;
-              *-*) echo "The last release $last is a prerelease, so the update waits for the next release."; exit 0 ;;
+              "") held_back "There is no release yet to follow up with a patch." ;;
+              *-*) held_back "The last release $last is a prerelease, so the update waits for the next release." ;;
             esac
             VERSION="${last%.*}.$(( ${last##*.} + 1 ))"
           fi
