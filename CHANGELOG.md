@@ -6,11 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-07
+
 ### Changed
 
-- golang.org/x/net v0.62.0 -> v0.63.0
-- github.com/quic-go/quic-go v0.59.0 -> v0.59.1
-- alpine 3.24.4 -> 3.25.0
+- golang.org/x/net v0.62.0 -> v0.63.0 ([#8])
+- github.com/quic-go/quic-go v0.59.0 -> v0.59.1 ([#9])
+- alpine 3.24.4 -> 3.25.0 ([#12])
 
 ### Added
 
@@ -20,18 +22,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- golang.org/x/term v0.47.0 -> v0.48.0 (#6)
-- github.com/emersion/go-smtp v0.25.1 -> v0.26.0 (#7)
+- golang.org/x/term v0.47.0 -> v0.48.0 ([#6])
+- github.com/emersion/go-smtp v0.25.1 -> v0.26.0 ([#7])
 - proton-bridge 3.27.1 -> 3.27.2
 
 ## [1.1.0] - 2026-11-12
 
 ### Changed
 
-- github.com/emersion/go-smtp v0.25.0 -> v0.25.1 (#3)
-- golang.org/x/sys v0.49.0 -> v0.50.0 (#4)
-- alpine 3.24.3 -> 3.24.4 (#5)
-- go 1.27.3 -> 1.27.4 (#5)
+- github.com/emersion/go-smtp v0.25.0 -> v0.25.1 ([#3])
+- golang.org/x/sys v0.49.0 -> v0.50.0 ([#4])
+- alpine 3.24.3 -> 3.24.4 ([#5])
+- go 1.27.3 -> 1.27.4 ([#5])
 
 ### Fixed
 
@@ -62,7 +64,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Each new Proton Mail Bridge release is followed on its own.
 - An image for amd64 and arm64 on Docker Hub.
 
-[Unreleased]: https://github.com/ivenos/proton_mail_forwarder/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/ivenos/proton_mail_forwarder/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/ivenos/proton_mail_forwarder/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/ivenos/proton_mail_forwarder/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/ivenos/proton_mail_forwarder/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/ivenos/proton_mail_forwarder/releases/tag/v1.0.0
+[#12]: https://github.com/ivenos/proton_mail_forwarder/issues/12
+[#9]: https://github.com/ivenos/proton_mail_forwarder/issues/9
+[#8]: https://github.com/ivenos/proton_mail_forwarder/issues/8
+[#7]: https://github.com/ivenos/proton_mail_forwarder/issues/7
+[#6]: https://github.com/ivenos/proton_mail_forwarder/issues/6
+[#5]: https://github.com/ivenos/proton_mail_forwarder/issues/5
+[#4]: https://github.com/ivenos/proton_mail_forwarder/issues/4
+[#3]: https://github.com/ivenos/proton_mail_forwarder/issues/3
