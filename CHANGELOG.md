@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - golang.org/x/net v0.62.0 -> v0.63.0
 - github.com/quic-go/quic-go v0.59.0 -> v0.59.1
+- alpine 3.24.4 -> 3.25.0
 
 ### Added
 
