@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - golang.org/x/sys v0.50.0 -> v0.51.0
+- go 1.27.4 -> 1.27.5
 
 ## [1.1.2] - 2026-12-07
 
