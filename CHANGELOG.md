@@ -6,10 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-11
+
 ### Changed
 
-- golang.org/x/sys v0.50.0 -> v0.51.0
-- go 1.27.4 -> 1.27.5
+- golang.org/x/sys v0.50.0 -> v0.51.0 ([#13])
+- go 1.27.4 -> 1.27.5 ([#14])
 
 ## [1.1.2] - 2026-12-07
 
@@ -69,11 +71,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Each new Proton Mail Bridge release is followed on its own.
 - An image for amd64 and arm64 on Docker Hub.
 
-[Unreleased]: https://github.com/ivenos/proton_mail_forwarder/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/ivenos/proton_mail_forwarder/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/ivenos/proton_mail_forwarder/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/ivenos/proton_mail_forwarder/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/ivenos/proton_mail_forwarder/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/ivenos/proton_mail_forwarder/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/ivenos/proton_mail_forwarder/releases/tag/v1.0.0
+[#14]: https://github.com/ivenos/proton_mail_forwarder/issues/14
+[#13]: https://github.com/ivenos/proton_mail_forwarder/issues/13
 [#12]: https://github.com/ivenos/proton_mail_forwarder/issues/12
 [#9]: https://github.com/ivenos/proton_mail_forwarder/issues/9
 [#8]: https://github.com/ivenos/proton_mail_forwarder/issues/8
