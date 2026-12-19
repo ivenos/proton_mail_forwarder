@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - golang.org/x/net v0.63.0 -> v0.65.0
 - golang.org/x/term v0.48.0 -> v0.49.0
+- alpine 3.25.0 -> 3.25.1
 
 ## [1.1.3] - 2026-12-11
 

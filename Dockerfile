@@ -1,4 +1,4 @@
-FROM alpine:3.25.0
+FROM alpine:3.25.1
 
 ARG TARGETARCH
 COPY --chmod=755 dist/proton_mail_forwarder-linux-${TARGETARCH} /usr/local/bin/proton_mail_forwarder
