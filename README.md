@@ -6,9 +6,8 @@
   <img alt="Proton Mail Forwarder" src=".github/assets/proton_mail_forwarder-logo-auto.svg" width="50%">
 </picture>
 
-<a href="https://hub.docker.com/r/ivenos/proton_mail_forwarder"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/docker/size/ivenos/proton_mail_forwarder.svg?variant=secondary&amp;mode=dark"><img alt="Docker Image Size" src="https://shieldcn.dev/docker/size/ivenos/proton_mail_forwarder.svg?variant=secondary&amp;mode=light"></picture></a>
-<a href="https://hub.docker.com/r/ivenos/proton_mail_forwarder"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/docker/pulls/ivenos/proton_mail_forwarder.svg?variant=secondary&amp;mode=dark"><img alt="Docker Pulls" src="https://shieldcn.dev/docker/pulls/ivenos/proton_mail_forwarder.svg?variant=secondary&amp;mode=light"></picture></a>
-<a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/license-GPL_3.0.svg?variant=secondary&amp;mode=dark"><img alt="License" src="https://shieldcn.dev/badge/license-GPL_3.0.svg?variant=secondary&amp;mode=light"></picture></a>
+<a href="https://hub.docker.com/r/ivenos/proton_mail_forwarder"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/docker/pulls/ivenos/proton_mail_forwarder.svg?variant=outline&amp;mode=dark&amp;logo=docker&amp;logoColor=2496ED"><img alt="Docker Pulls" src="https://shieldcn.dev/docker/pulls/ivenos/proton_mail_forwarder.svg?variant=outline&amp;mode=light&amp;logo=docker&amp;logoColor=2496ED"></picture></a>
+<a href="https://github.com/sponsors/ivenos"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Sponsor.svg?variant=outline&amp;mode=dark&amp;logo=githubsponsors&amp;logoColor=DB61A2"><img alt="Sponsor" src="https://shieldcn.dev/badge/Sponsor.svg?variant=outline&amp;mode=light&amp;logo=githubsponsors&amp;logoColor=BF3989"></picture></a>
 
 Proton Mail Forwarder is a small mail server that forwards mail from your apps into your Proton Mail inbox like any other message, without Proton Mail Bridge and without a copy under Sent.
 
@@ -21,6 +20,8 @@ Proton Mail Forwarder is a small mail server that forwards mail from your apps i
 Needs a paid Proton Mail plan with a custom domain, and an SMTP token for an address on it.
 
 ### Container
+
+The image needs Docker 23 or newer.
 
 ```yaml
 services:
@@ -87,6 +88,8 @@ Apps send to port 25 of the container, without TLS. Keep the port inside a Docke
 ## License
 
 Copyright © Iven Schlösser. Proton Mail Forwarder is free software, licensed under the [GNU General Public License v3.0 only](LICENSE). You may use, modify and redistribute it. Anyone distributing a modified version must release it under the same license and make its source code available.
+
+The Proton Mail Forwarder logo is not covered by this license. All rights reserved.
 
 Proton Mail Forwarder builds on [go-proton-api](https://github.com/ProtonMail/go-proton-api) and [gopenpgp](https://github.com/ProtonMail/gopenpgp) by Proton AG and on [go-smtp](https://github.com/emersion/go-smtp), each under the MIT License.
 

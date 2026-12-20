@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: The new version, such as 1.5.0 or 2.0.0-rc.1
-        required: true
+        description: The new version, such as 1.5.0 or 2.0.0-rc.1. Empty takes the version that the Unreleased heading names
+        required: false
         type: string
   workflow_call:
     inputs:
@@ -38,6 +38,7 @@ jobs:
       contents: write
     outputs:
       name: ${{ steps.stamp.outputs.name }}
+      draft: ${{ steps.stamp.outputs.draft }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -53,13 +54,22 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
             sh .github/scripts/changelog.sh notes "${GITHUB_REF_NAME#v}" > /dev/null
             echo "name=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "draft=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$GITHUB_REF" != refs/heads/main ]; then
             echo "::error::A release is started from main"
             exit 1
           fi
-          if [ -z "$VERSION" ]; then
+          # Only a call from another workflow sets security-fix.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -z "$SECURITY_FIX" ]; then
+            [ -n "$VERSION" ] || VERSION=$(sed -n 's/^## \[Unreleased\] (\(.*\))$/\1/p' CHANGELOG.md)
+            if [ -z "$VERSION" ]; then
+              echo "::error::Enter the version, or name it in the Unreleased heading"
+              exit 1
+            fi
+            echo "draft=true" >> "$GITHUB_OUTPUT"
+          else
             held_back() {
               [ "$SECURITY_FIX" != true ] || { echo "::error::$1"; exit 1; }
               echo "$1"
@@ -70,15 +80,21 @@ jobs:
               held_back "Unreleased has no update of Alpine, Go or Proton Mail Bridge, so it waits for the next release."
             fi
             [ -n "$unreleased" ] || held_back "Unreleased is empty."
-            if grep -qvxE -e '### Changed' -e '- [^ ]+ [^ ]+ -> [^ ]+( \(#[0-9, #]+\))?' <<< "$unreleased"; then
-              held_back "Unreleased lists more than dependencies, so it waits for the next release."
-            fi
             last=$(awk -F '[][]' '/^## \[[0-9]/ { print $2; exit }' CHANGELOG.md)
-            case $last in
-              "") held_back "There is no release yet to follow up with a patch." ;;
-              *-*) held_back "The last release $last is a prerelease, so the update waits for the next release." ;;
-            esac
-            VERSION="${last%.*}.$(( ${last##*.} + 1 ))"
+            [ -n "$last" ] || held_back "There is no release yet to follow up."
+            if git describe --tags --abbrev=0 --match 'v*' | grep -q -- -; then
+              echo "::error::A prerelease is out, so the update waits for a release by hand."
+              exit 1
+            fi
+            sh .github/scripts/changelog.sh check
+            VERSION=$(sed -n 's/^## \[Unreleased\] (\(.*\))$/\1/p' CHANGELOG.md)
+            if [ -z "$VERSION" ]; then
+              if grep -q '^- \*\*Breaking:\*\* ' <<< "$unreleased"; then
+                echo "::error::Unreleased has a breaking change but names no version, so the update waits for a release by hand."
+                exit 1
+              fi
+              VERSION="${last%.*}.$(( ${last##*.} + 1 ))"
+            fi
           fi
           sh .github/scripts/changelog.sh release "$VERSION"
           git config user.name "github-actions[bot]"
@@ -110,6 +126,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ needs.tag.outputs.name }}
 
       - name: Write the release notes
@@ -122,5 +139,5 @@ jobs:
         with:
           tag_name: ${{ needs.tag.outputs.name }}
           body_path: ${{ runner.temp }}/notes.md
-          draft: ${{ github.ref_type == 'tag' || inputs.version != '' }}
+          draft: ${{ needs.tag.outputs.draft == 'true' }}
           prerelease: ${{ contains(needs.tag.outputs.name, '-') }}
