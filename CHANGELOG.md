@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **Breaking:** Pulling the Docker image needs Docker 23 or newer. Its download is smaller.
+- proton-bridge 3.27.2 -> 3.27.3
 
 ## [1.1.4] - 2026-12-19
 
