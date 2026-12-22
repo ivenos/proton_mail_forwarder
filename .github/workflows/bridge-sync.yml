@@ -56,7 +56,7 @@ jobs:
     if: needs.sync.outputs.sha != ''
     uses: ./.github/workflows/test.yml
     with:
-      ref: ${{ needs.sync.outputs.sha }}
+      revision: ${{ needs.sync.outputs.sha }}
 
   merge:
     needs: [sync, test]

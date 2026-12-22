@@ -17,11 +17,7 @@ Proton Mail Forwarder is a small mail server that forwards mail from your apps i
 
 ## Installation
 
-Needs a paid Proton Mail plan with a custom domain, and an SMTP token for an address on it.
-
-### Container
-
-The image needs Docker 23 or newer.
+Requires Docker 23 or newer, a paid Proton Mail plan with a custom domain, and an [SMTP token](https://proton.me/support/smtp-submission) for an address on it.
 
 ```yaml
 services:
@@ -38,18 +34,6 @@ services:
 ```sh
 docker compose up -d
 docker compose exec forwarder proton_mail_forwarder login
-```
-
-### Without Docker
-
-It listens on `127.0.0.1:2525` and keeps the session in `~/.config/proton_mail_forwarder`, on Windows in `%AppData%\proton_mail_forwarder`.
-
-```sh
-git clone https://github.com/ivenos/proton_mail_forwarder.git
-cd proton_mail_forwarder
-go build -o proton_mail_forwarder ./src
-./proton_mail_forwarder login
-PROTON_SMTP_USERNAME=hello@example.com PROTON_SMTP_TOKEN=... ./proton_mail_forwarder serve
 ```
 
 ### Signing in
@@ -81,9 +65,11 @@ Apps send to port 25 of the container, without TLS. Keep the port inside a Docke
 | `MAX_MESSAGE_SIZE` | `26214400` | Largest message in bytes, up to 36480000 |
 | `DATA_DIR` | `/data` | Folder for the session and the state |
 
-## Contributing
+## Documentation
 
-[CONTRIBUTING.md](CONTRIBUTING.md) explains how to contribute and how the project is maintained.
+- [Without Docker](docs/without-docker.md): build the forwarder from source and run it directly
+- [Architecture](docs/architecture/README.md): how Proton Mail Forwarder works, its goals and its decisions
+- [Contributing](CONTRIBUTING.md): how to contribute and how the project is maintained
 
 ## License
 
