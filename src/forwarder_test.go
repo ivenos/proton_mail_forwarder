@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"net/smtp"
 	"os"
 	"path/filepath"
@@ -370,6 +371,48 @@ func TestUnconfirmedMessageWithoutASentCopyIsForgotten(t *testing.T) {
 	}
 }
 
+func TestSentCopyOfAnUnconfirmedMessageIsRemovedOnceTheAPIRecovers(t *testing.T) {
+	e := newTestEnv(t)
+	e.cfg.deliveryTimeout = time.Second
+	e.cfg.removalWaits = []time.Duration{10 * time.Millisecond}
+	e.submit.delay = 1500 * time.Millisecond
+	e.login()
+	m, hook := e.hookedManager()
+	mb := newMailbox(m, e.cfg)
+	defer mb.disconnect()
+	ctx := context.Background()
+	if err := mb.check(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	lookupsFail := func(r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/mail/v4/messages") {
+			r.URL.Path = "/unreachable"
+		}
+	}
+	hook.request.Store(&lookupsFail)
+	if _, err := mb.deliver(ctx, []string{"hello@example.com"}, []byte(testMessage)); !errors.Is(err, errUnconfirmed) {
+		t.Fatalf("got %v, want errUnconfirmed", err)
+	}
+	mb.removals.Wait()
+	for deadline := time.Now().Add(10 * time.Second); e.sentCopies() == 0; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("Proton Mail did not keep a copy")
+		}
+	}
+
+	hook.request.Store(nil)
+	if err := mb.check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.sentCopies(); got != 0 {
+		t.Error("the copy stayed under Sent")
+	}
+	if got := e.status(); got != statusOK {
+		t.Errorf("status is %q", got)
+	}
+}
+
 func TestRefusedMessageIsNotRetried(t *testing.T) {
 	t.Parallel()
 	e := newTestEnv(t)
@@ -593,6 +636,7 @@ func TestPickAddress(t *testing.T) {
 		want       string
 	}{
 		{[]string{"Second@Example.com"}, "second"},
+		{[]string{"second+shop@example.com"}, "second"},
 		{[]string{"someone@else.com"}, "first"},
 		{[]string{"off@example.com"}, "first"},
 		{nil, "first"},

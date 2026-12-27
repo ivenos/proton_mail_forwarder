@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- A message is no longer forwarded cut off when an app that sends it in chunks loses the connection.
+- The subject and the format of a message are kept when its From, Reply-To or another replaced field is empty.
+- A sender's name keeps the space after a dot, as in Dr. Smith.
+- Mail from cron shows its name, Cron Daemon, instead of its address.
+- A message to one of your addresses with a +tag, such as hello+shop@example.com, lands under that address.
+- A message without headers whose first line has a colon, such as "ERROR: disk full", no longer arrives empty.
+- A line that starts with a dot no longer gets a second one when the app ends its lines without a carriage return.
+- Apps that keep their connections open no longer lock out other apps.
+- Large messages over a slow connection no longer fail and arrive several times.
+- Stopping the forwarder or sending a large message while it renews the session no longer signs it out.
+- Starting on a full disk or a power cut right after a start no longer signs the forwarder out. On a full disk it now stops with an error.
+- A lost connection to Proton no longer blocks the next messages for several minutes.
+- The copy of an unconfirmed message under Sent is also deleted when Proton could not be reached for a while or the forwarder was restarted.
+- An app version that Proton no longer accepts is reported as such, not as a missing login.
+- The healthcheck no longer fails for up to an hour after the computer slept or its clock was corrected.
+- The healthcheck no longer fails for a day when Proton deleted a copy under Sent but answered with an error, or when the forwarder was killed at that moment.
+
 ## [1.2.0] - 2026-12-21
 
 ### Changed

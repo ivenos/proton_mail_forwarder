@@ -109,6 +109,7 @@ jobs:
           NAME: ${{ needs.version.outputs.name }}
           NEW: ${{ needs.version.outputs.new }}
           SECURITY_FIX: ${{ inputs.security-fix }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # Only a call from another workflow sets security-fix.
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -z "$SECURITY_FIX" ]; then
@@ -119,13 +120,21 @@ jobs:
               echo "$1"
               exit 0
             }
+            last=$(awk -F '[][]' '/^## \[[0-9]/ { print $2; exit }' CHANGELOG.md)
+            [ -n "$last" ] || held_back "There is no release yet to follow up."
+            if [ "$(git rev-parse -q --verify "v$last^{commit}")" = "$(git rev-parse HEAD)" ]; then
+              if ! gh release view "v$last" > /dev/null; then
+                echo "::error::v$last has no release yet, start the Release workflow with this version"
+                exit 1
+              fi
+              echo "v$last already has everything on main."
+              exit 0
+            fi
             unreleased=$(awk '/^## \[Unreleased\]/ { on = 1; next } on && /^(## \[|\[[^]]+\]: )/ { exit } on && NF' CHANGELOG.md)
             if [ "$SECURITY_FIX" != true ] && ! grep -qE '^- (alpine|go|proton-bridge) ' <<< "$unreleased"; then
               held_back "Unreleased has no update of Alpine, Go or Proton Mail Bridge, so it waits for the next release."
             fi
             [ -n "$unreleased" ] || held_back "Unreleased is empty."
-            last=$(awk -F '[][]' '/^## \[[0-9]/ { print $2; exit }' CHANGELOG.md)
-            [ -n "$last" ] || held_back "There is no release yet to follow up."
             if grep -q -- - <<< "$(git describe --tags --abbrev=0 --match 'v*')"; then
               echo "::error::A prerelease is out, so the update waits for a release by hand."
               exit 1

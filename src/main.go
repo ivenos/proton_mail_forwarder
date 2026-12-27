@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -168,8 +169,12 @@ func writable(dir string) error {
 	if err != nil {
 		return fmt.Errorf("cannot write to %s: %w", dir, err)
 	}
-	f.Close()
-	return os.Remove(f.Name())
+	// An empty file can still be created on a full disk.
+	_, err = f.Write(make([]byte, 4096))
+	if err := errors.Join(err, f.Sync(), f.Close(), os.Remove(f.Name())); err != nil {
+		return fmt.Errorf("cannot write to %s: %w", dir, err)
+	}
+	return nil
 }
 
 func envOr(key, fallback string) string {
@@ -180,12 +185,19 @@ func envOr(key, fallback string) string {
 }
 
 func newManager(opts ...proton.Option) *proton.Manager {
-	m := proton.New(append([]proton.Option{proton.WithAppVersion("linux-bridge@" + bridgeVersion), proton.WithLogger(quiet{})}, opts...)...)
+	m := proton.New(append([]proton.Option{proton.WithAppVersion("linux-bridge@" + bridgeVersion), proton.WithLogger(quiet{}), proton.WithTransport(apiTransport())}, opts...)...)
 	m.AddPreRequestHook(func(_ *resty.Client, r *resty.Request) error {
 		r.SetHeader("User-Agent", "proton_mail_forwarder/"+version)
 		return nil
 	})
 	return m
+}
+
+// apiTransport pings a silent HTTP/2 connection, because Go keeps using one that died without a reset.
+func apiTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.HTTP2 = &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 15 * time.Second}
+	return t
 }
 
 type quiet struct{}

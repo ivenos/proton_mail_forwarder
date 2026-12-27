@@ -128,7 +128,7 @@ func (s *fakeSubmissionSession) Data(r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if f.hangUp.Load() {
+	if f.hangUp.Load() && f.lag == 0 {
 		return s.conn.Conn().Close()
 	}
 	if f.refuse.Load() {
@@ -153,6 +153,9 @@ func (s *fakeSubmissionSession) Data(r io.Reader) error {
 			f.e.t.Error(err)
 		}
 	})
+	if f.hangUp.Load() {
+		return s.conn.Conn().Close()
+	}
 	return nil
 }
 

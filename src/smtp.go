@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"errors"
@@ -19,7 +20,8 @@ import (
 
 const (
 	checkInterval  = time.Hour
-	maxConnections = 10
+	maxConnections = 100
+	maxMessages    = 10
 )
 
 var (
@@ -41,9 +43,10 @@ func serve(ctx context.Context, cfg config, m *proton.Manager) error {
 func serveOn(ctx context.Context, cfg config, m *proton.Manager, listener net.Listener) error {
 	mb := newMailbox(m, cfg)
 	mb.setStatus(errors.New("starting"))
+	lockWait := 3 * time.Second
 	defer func() {
 		close(mb.stopping)
-		closing, cancel := context.WithTimeout(context.Background(), time.Second)
+		closing, cancel := context.WithTimeout(context.Background(), lockWait)
 		defer cancel()
 		if mb.acquire(closing) == nil {
 			mb.disconnect()
@@ -51,7 +54,7 @@ func serveOn(ctx context.Context, cfg config, m *proton.Manager, listener net.Li
 		}
 	}()
 
-	b := &backend{mb: mb, cfg: cfg}
+	b := &backend{mb: mb, cfg: cfg, messages: make(chan struct{}, maxMessages)}
 	server := smtp.NewServer(b)
 	server.Domain, _ = os.Hostname()
 	server.MaxMessageBytes = cfg.maxSize
@@ -64,10 +67,11 @@ func serveOn(ctx context.Context, cfg config, m *proton.Manager, listener net.Li
 
 	background, stop := context.WithCancel(ctx)
 	defer stop()
+	mb.resumeRemovals()
 	go keepSignedIn(background, mb, cfg)
 
 	served := make(chan error, 1)
-	go func() { served <- server.Serve(netutil.LimitListener(listener, maxConnections)) }()
+	go func() { served <- server.Serve(noChunking{netutil.LimitListener(listener, maxConnections)}) }()
 	log.Printf("proton_mail_forwarder %s listening on %s", version, listener.Addr())
 
 	select {
@@ -80,6 +84,7 @@ func serveOn(ctx context.Context, cfg config, m *proton.Manager, listener net.Li
 	}
 
 	// Docker kills the container 10 s after SIGTERM.
+	stopped := time.Now()
 	shutdown, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	drained := b.drain(shutdown)
@@ -94,6 +99,7 @@ func serveOn(ctx context.Context, cfg config, m *proton.Manager, listener net.Li
 		case <-shutdown.Done():
 		}
 	}
+	lockWait = min(lockWait, 9*time.Second-time.Since(stopped))
 	return nil
 }
 
@@ -107,10 +113,14 @@ func keepSignedIn(ctx context.Context, mb *mailbox, cfg config) {
 			log.Printf("check session: %v", err)
 		}
 
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(nextCheck(err, cfg)):
+		// Timers stand still while the machine sleeps and don't follow a corrected clock.
+		start, wait := time.Now(), nextCheck(err, cfg)
+		for time.Since(start) < wait && time.Now().Round(0).Sub(start.Round(0)) < wait {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(min(wait-time.Since(start), time.Minute)):
+			}
 		}
 	}
 }
@@ -122,12 +132,32 @@ func nextCheck(err error, cfg config) time.Duration {
 	return cfg.retryEvery
 }
 
+// noChunking leaves CHUNKING out of the EHLO reply: go-smtp takes a chunk cut off by a lost connection for complete (emersion/go-smtp#333).
+type noChunking struct{ net.Listener }
+
+func (l noChunking) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return noChunkingConn{conn}, nil
+}
+
+type noChunkingConn struct{ net.Conn }
+
+func (c noChunkingConn) Write(p []byte) (int, error) {
+	if string(p) == "250-CHUNKING\r\n" {
+		return len(p), nil
+	}
+	return c.Conn.Write(p)
+}
+
 type backend struct {
-	mb  *mailbox
-	cfg config
+	mb       *mailbox
+	cfg      config
+	messages chan struct{}
 
 	mu       sync.Mutex
-	busy     int
 	stopping bool
 }
 
@@ -146,10 +176,7 @@ func (b *backend) drain(ctx context.Context) bool {
 	b.mu.Unlock()
 
 	for {
-		b.mu.Lock()
-		busy := b.busy
-		b.mu.Unlock()
-		if busy == 0 {
+		if len(b.messages) == 0 {
 			return true
 		}
 		select {
@@ -173,14 +200,19 @@ func (s *smtpSession) Mail(_ string, _ *smtp.MailOptions) error {
 		return errAuthRequired
 	}
 	s.backend.mu.Lock()
+	busy := s.busy
+	s.backend.mu.Unlock()
+	if busy {
+		return nil
+	}
+	s.backend.messages <- struct{}{}
+	s.backend.mu.Lock()
 	defer s.backend.mu.Unlock()
 	if s.backend.stopping {
+		<-s.backend.messages
 		return errStopping
 	}
-	if !s.busy {
-		s.busy = true
-		s.backend.busy++
-	}
+	s.busy = true
 	return nil
 }
 
@@ -197,6 +229,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 		}
 		return errUnread
 	}
+	literal = unstuff(literal)
 
 	ctx, cancel := context.WithTimeout(context.Background(), s.backend.cfg.deliveryTimeout)
 	defer cancel()
@@ -209,6 +242,18 @@ func (s *smtpSession) Data(r io.Reader) error {
 
 	log.Printf("sent message %s", id)
 	return nil
+}
+
+// unstuff drops the dot that Python's smtplib adds to a line after a bare line feed, too. go-smtp drops it only after CRLF.
+func unstuff(literal []byte) []byte {
+	out := make([]byte, 0, len(literal))
+	for i, c := range literal {
+		if c == '.' && bytes.HasSuffix(literal[:i], []byte("\n.")) && !bytes.HasSuffix(literal[:i], []byte("\r\n.")) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // go-smtp sets one read deadline for the whole DATA transfer.
@@ -243,7 +288,7 @@ func (s *smtpSession) idle() {
 	defer s.backend.mu.Unlock()
 	if s.busy {
 		s.busy = false
-		s.backend.busy--
+		<-s.backend.messages
 	}
 }
 

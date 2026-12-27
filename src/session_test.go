@@ -4,11 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -630,7 +634,7 @@ func TestRefusedAppVersionIsReportedOnEveryPath(t *testing.T) {
 	var refusedPath atomic.Pointer[string]
 	m := newManager(proton.WithHostURL(e.server.GetHostURL()), proton.WithTransport(&cannedAPI{base: proton.InsecureTransport(), answer: func(r *http.Request) (int, string, bool) {
 		if path := refusedPath.Load(); path != nil && strings.Contains(r.URL.Path, *path) {
-			return 400, `{"Code":5003,"Error":"This version of the app is no longer supported, please update to continue using the app"}`, true
+			return 422, `{"Code":5003,"Error":"This version of the app is no longer supported, please update to continue using the app"}`, true
 		}
 		return 0, "", false
 	}}))
@@ -669,7 +673,9 @@ func TestRefusedAppVersionIsReportedOnEveryPath(t *testing.T) {
 	if refused.Load() == before {
 		t.Error("a refused app version on the refresh did not reach the error handler")
 	}
-	t.Logf("healthcheck after a refused refresh: %v", healthcheck(cfg))
+	if err := healthcheck(cfg); err == nil || strings.Contains(err.Error(), "not signed in") || !strings.Contains(err.Error(), "no longer supported") {
+		t.Errorf("healthcheck after a refused refresh gave %v", err)
+	}
 }
 
 func TestDataFilesArePrivate(t *testing.T) {
@@ -945,6 +951,7 @@ func TestIsAuthError(t *testing.T) {
 		{&proton.APIError{Status: 422}, true},
 		{&proton.APIError{Status: 400, Code: proton.AuthRefreshTokenInvalid}, true},
 		{&proton.APIError{Status: 400, Code: proton.AppVersionBadCode}, false},
+		{&proton.APIError{Status: 422, Code: proton.AppVersionBadCode}, false},
 		{&proton.APIError{Status: 503}, false},
 		{errors.New("API down"), false},
 	} {
@@ -1289,6 +1296,88 @@ func TestStoppingDoesNotWaitForAHangingCheck(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("stopping waits for a hanging check")
+	}
+}
+
+type slowReply struct {
+	base  http.RoundTripper
+	path  string
+	delay time.Duration
+	begun chan struct{}
+}
+
+func (s *slowReply) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := s.base.RoundTrip(r)
+	if err != nil || !strings.HasSuffix(r.URL.Path, s.path) {
+		return res, err
+	}
+	close(s.begun)
+	select {
+	case <-time.After(s.delay):
+		return res, nil
+	case <-r.Context().Done():
+		res.Body.Close()
+		return nil, r.Context().Err()
+	}
+}
+
+func TestStoppingDuringATokenRefreshKeepsTheSession(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.login()
+	slow := &slowReply{base: proton.InsecureTransport(), path: "/auth/v4/refresh", delay: 2 * time.Second, begun: make(chan struct{})}
+	m := newManager(proton.WithHostURL(e.server.GetHostURL()), proton.WithTransport(slow))
+	listener, err := net.Listen("tcp", e.cfg.listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serveOn(ctx, e.cfg, m, listener) }()
+	<-slow.begun
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	e.serve()
+	if got := e.status(); strings.TrimSpace(got) != statusOK {
+		t.Errorf("after the restart the status is %q", got)
+	}
+}
+
+func TestWaitForTheLockLeavesTheFullTimeForTheWork(t *testing.T) {
+	t.Parallel()
+	for name, work := range map[string]func(*mailbox) error{
+		"check":   func(mb *mailbox) error { return mb.check(context.Background()) },
+		"removal": func(mb *mailbox) error { mb.removeSentCopy("a@b", false); return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newTestEnv(t)
+			e.cfg.checkTimeout = 6 * time.Second
+			e.cfg.removalWaits = []time.Duration{10 * time.Millisecond}
+			e.login()
+			slow := &slowReply{base: proton.InsecureTransport(), path: "/auth/v4/refresh", delay: 3 * time.Second, begun: make(chan struct{})}
+			mb := newMailbox(newManager(proton.WithHostURL(e.server.GetHostURL()), proton.WithTransport(slow)), e.cfg)
+			defer mb.disconnect()
+
+			if err := mb.acquire(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- work(mb) }()
+			time.Sleep(4500 * time.Millisecond)
+			mb.release()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+
+			e.serve()
+			if got := e.status(); got != statusOK {
+				t.Errorf("after the restart the status is %q", got)
+			}
+		})
 	}
 }
 
@@ -1787,5 +1876,289 @@ func TestTokenRotatedWhileRemovingACopyIsSavedOrReported(t *testing.T) {
 	}
 	if saved.RefreshToken != mb.session.RefreshToken && err == nil {
 		t.Errorf("the session file holds the old token and the check passed with status %q", e.status())
+	}
+}
+
+// failedDelete lets the first delete through and answers it with an error.
+func (e *testEnv) failedDelete() *proton.Manager {
+	var deleted atomic.Bool
+	return newManager(proton.WithHostURL(e.server.GetHostURL()), proton.WithTransport(&cannedAPI{base: proton.InsecureTransport(), answer: func(r *http.Request) (int, string, bool) {
+		if !strings.HasSuffix(r.URL.Path, "/mail/v4/messages/delete") || !deleted.CompareAndSwap(false, true) {
+			return 0, "", false
+		}
+		res, err := proton.InsecureTransport().RoundTrip(r)
+		if err != nil {
+			e.t.Error(err)
+			return 0, "", false
+		}
+		res.Body.Close()
+		return 504, `{"Code":504,"Error":"Gateway Timeout"}`, true
+	}}))
+}
+
+func TestSentCopyDeletedDespiteAnErrorIsForgotten(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.login()
+	mb := newMailbox(e.failedDelete(), e.cfg)
+	defer mb.disconnect()
+
+	if _, err := mb.deliver(context.Background(), []string{"hello@example.com"}, []byte(testMessage)); err != nil {
+		t.Fatal(err)
+	}
+	mb.removals.Wait()
+	if got := e.sentCopies(); got != 0 {
+		t.Fatalf("%d copies under Sent, want 0", got)
+	}
+	if got := e.status(); got != statusOK {
+		t.Errorf("status is %q", got)
+	}
+}
+
+func TestSentCopyDeletedByACheckDespiteAnErrorIsForgottenAfterARestart(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.cfg.removalWaits = nil
+	e.login()
+	mb := newMailbox(e.failedDelete(), e.cfg)
+	defer mb.disconnect()
+	ctx := context.Background()
+
+	if _, err := mb.deliver(ctx, []string{"hello@example.com"}, []byte(testMessage)); err != nil {
+		t.Fatal(err)
+	}
+	mb.removals.Wait()
+	if err := mb.check(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := newMailbox(e.manager(), e.cfg)
+	defer restarted.disconnect()
+	if err := restarted.check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.status(); got != statusOK {
+		t.Errorf("status is %q", got)
+	}
+}
+
+func TestSentCopyDeletedByTheLastTryDespiteAnErrorIsForgottenByTheNextCheck(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.cfg.removalWaits = []time.Duration{10 * time.Millisecond}
+	e.login()
+	mb := newMailbox(e.failedDelete(), e.cfg)
+	defer mb.disconnect()
+	ctx := context.Background()
+
+	if _, err := mb.deliver(ctx, []string{"hello@example.com"}, []byte(testMessage)); err != nil {
+		t.Fatal(err)
+	}
+	mb.removals.Wait()
+	if err := mb.check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.status(); got != statusOK {
+		t.Errorf("status is %q", got)
+	}
+}
+
+// tcpProxy passes every chunk through pump, which returns false to drop it, and counts the connections.
+func tcpProxy(t *testing.T, target string, pump func(conn int32, up bool, size int) bool) (string, *atomic.Int32) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	var conns atomic.Int32
+	forward := func(id int32, from, to net.Conn, up bool) {
+		defer from.Close()
+		defer to.Close()
+		buf := make([]byte, 16<<10)
+		for {
+			n, err := from.Read(buf)
+			if err != nil {
+				return
+			}
+			if !pump(id, up, n) {
+				continue
+			}
+			if _, err := to.Write(buf[:n]); err != nil {
+				return
+			}
+		}
+	}
+	go func() {
+		for {
+			client, err := l.Accept()
+			if err != nil {
+				return
+			}
+			id := conns.Add(1)
+			server, err := net.Dial("tcp", target)
+			if err != nil {
+				client.Close()
+				continue
+			}
+			go forward(id, client, server, true)
+			go forward(id, server, client, false)
+		}
+	}()
+	return l.Addr().String(), &conns
+}
+
+func TestLargeMessageOverASlowUplinkIsDelivered(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.cfg.deliveryTimeout = 2 * time.Second
+	e.login()
+	var start time.Time
+	var sent int
+	e.cfg.submission.addr, _ = tcpProxy(t, e.submit.addr, func(_ int32, up bool, size int) bool {
+		if up && size > 4<<10 {
+			if sent == 0 {
+				start = time.Now()
+			}
+			sent += size
+			time.Sleep(time.Until(start.Add(time.Duration(sent) * time.Second / (256 << 10))))
+		}
+		return true
+	})
+
+	line := strings.Repeat("x", 76) + "\r\n"
+	if err := sendLiteral(e.serve(), testMessage+strings.Repeat(line, 900<<10/len(line))); err != nil {
+		t.Errorf("a steady upload was cut off: %v", err)
+	}
+}
+
+func TestDeadAPIConnectionIsReplaced(t *testing.T) {
+	e := newTestEnv(t)
+	e.cfg.checkTimeout, e.cfg.deliveryTimeout = 30*time.Second, 30*time.Second
+	e.login()
+
+	api, err := url.Parse(e.server.GetHostURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: api.Scheme, Host: api.Host})
+	backend.Transport = proton.InsecureTransport()
+	front := httptest.NewUnstartedServer(backend)
+	front.EnableHTTP2 = true
+	front.StartTLS()
+	defer front.Close()
+
+	var dead atomic.Int32
+	addr, conns := tcpProxy(t, front.Listener.Addr().String(), func(conn int32, _ bool, _ int) bool { return conn > dead.Load() })
+	transport := apiTransport()
+	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	transport.HTTP2.SendPingTimeout /= 5
+	transport.HTTP2.PingTimeout /= 5
+	mb := newMailbox(newManager(proton.WithHostURL("https://"+addr+api.Path), proton.WithTransport(transport)), e.cfg)
+	defer mb.disconnect()
+	ctx := context.Background()
+	if err := mb.check(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	dead.Store(conns.Load())
+	if _, err := mb.deliver(ctx, []string{"hello@example.com"}, []byte(testMessage)); err != nil {
+		t.Errorf("the delivery stayed on the dead connection: %v", err)
+	}
+}
+
+func TestSentCopyDeletedRightBeforeAKillIsForgottenAfterTheRestart(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.login()
+	var atKill []byte
+	mb := newMailbox(newManager(proton.WithHostURL(e.server.GetHostURL()), proton.WithTransport(&cannedAPI{base: proton.InsecureTransport(), answer: func(r *http.Request) (int, string, bool) {
+		if strings.HasSuffix(r.URL.Path, "/mail/v4/messages/delete") {
+			atKill, _ = os.ReadFile(copiesPath(e.cfg))
+		}
+		return 0, "", false
+	}})), e.cfg)
+	defer mb.disconnect()
+	if _, err := mb.deliver(context.Background(), []string{"hello@example.com"}, []byte(testMessage)); err != nil {
+		t.Fatal(err)
+	}
+	mb.removals.Wait()
+	if err := os.WriteFile(copiesPath(e.cfg), atKill, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	e.serve()
+	if got := e.status(); got != statusOK {
+		t.Errorf("status is %q", got)
+	}
+}
+
+func TestSentCopyThatShowsUpAfterARestartIsRemoved(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.cfg.removalWaits = append(e.cfg.removalWaits, 5*time.Second, 5*time.Second)
+	e.submit.hangUp.Store(true)
+	e.submit.lag = 8 * time.Second
+	e.login()
+	mb := newMailbox(e.manager(), e.cfg)
+	defer mb.disconnect()
+	if _, err := mb.deliver(context.Background(), []string{"hello@example.com"}, []byte(testMessage)); !errors.Is(err, errUnconfirmed) {
+		t.Fatalf("got %v, want errUnconfirmed", err)
+	}
+	close(mb.stopping)
+	mb.removals.Wait()
+
+	e.serve()
+	e.submit.copies.Wait()
+	e.waitForNoSentCopy()
+}
+
+func (e *testEnv) refusedAppVersion() *proton.Manager {
+	return newManager(proton.WithHostURL(e.server.GetHostURL()), proton.WithTransport(&cannedAPI{base: proton.InsecureTransport(), answer: func(*http.Request) (int, string, bool) {
+		return 422, `{"Code":5003,"Error":"This version of the app is no longer supported, please update to continue using the app"}`, true
+	}}))
+}
+
+func TestLogoutWithARefusedAppVersionSaysThatTheSessionIsStillOpen(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	stderr := captureStderr(t)
+	err := logout(context.Background(), e.cfg, e.refusedAppVersion())
+	if out := stderr(); err != nil || !strings.Contains(out, "session list") {
+		t.Errorf("got %v and %q", err, out)
+	}
+}
+
+func TestAppVersionRefusedInARunningSessionIsReported(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.login()
+	var refused atomic.Bool
+	mb := newMailbox(newManager(proton.WithHostURL(e.server.GetHostURL()), proton.WithTransport(&cannedAPI{base: proton.InsecureTransport(), answer: func(r *http.Request) (int, string, bool) {
+		if strings.HasSuffix(r.URL.Path, "/auth/v4/refresh") {
+			return 422, `{"Code":5003,"Error":"This version of the app is no longer supported"}`, refused.Load()
+		}
+		return 401, `{"Code":401,"Error":"Invalid access token"}`, refused.Load()
+	}})), e.cfg)
+	defer mb.disconnect()
+	if err := mb.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	refused.Store(true)
+	if err := mb.check(context.Background()); err == nil || errors.Is(err, errNotSignedIn) {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestRefusedAppVersionIsStillReportedAfterAnotherCheck(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.login()
+	mb := newMailbox(e.refusedAppVersion(), e.cfg)
+	defer mb.disconnect()
+	for range 2 {
+		if err := mb.check(context.Background()); err == nil || errors.Is(err, errNotSignedIn) || !strings.Contains(err.Error(), "no longer supported") {
+			t.Errorf("got %v", err)
+		}
 	}
 }

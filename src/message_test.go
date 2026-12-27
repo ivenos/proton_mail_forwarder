@@ -110,6 +110,20 @@ func TestRewriteDecodesTheNameInOtherCharsets(t *testing.T) {
 	}
 }
 
+func TestRewriteKeepsTheSpaceAfterADotInTheName(t *testing.T) {
+	for from, want := range map[string]string{
+		"Dr. =?utf-8?q?M=C3=BCller?= <a@example.org>": "Dr. Müller",
+		"Example Inc. Shop <a@example.org>":           "Example Inc. Shop",
+		"example.org Shop <a@example.org>":            "example.org Shop",
+	} {
+		out := rewrite([]byte("From: "+from+"\r\nSubject: x\r\n\r\nHi\r\n"), "hello@example.com", "new@example.com")
+		value, _ := rfc822.GetHeaderValue(out, "From")
+		if got, err := mail.ParseAddress(value); err != nil || got.Name != want {
+			t.Errorf("%s: From is %q, want the name %q", from, value, want)
+		}
+	}
+}
+
 func TestRewriteKeepsEveryNameInOneSafeFromHeader(t *testing.T) {
 	for _, tc := range []struct{ header, wantName string }{
 		{"From: \"Doe, John \\\"JD\\\" <boss@example.org>\" <john@example.org>\r\n", `Doe, John "JD" <boss@example.org>`},
@@ -120,7 +134,7 @@ func TestRewriteKeepsEveryNameInOneSafeFromHeader(t *testing.T) {
 		{"From: A <a@example.org>, B <b@example.org>\r\n", "A"},
 		{"From: First <first@example.org>\r\nFROM: Second <second@example.org>\r\n", "First"},
 		{"From: Team: a@example.org, b@example.org;\r\n", "a@example.org"},
-		{"From: a@example.org (Comment)\r\n", "a@example.org"},
+		{"From: root@example.org (Cron Daemon)\r\n", "Cron Daemon"},
 	} {
 		literal := tc.header + "MESSAGE-ID: <old@example.org>\r\nSubject: Hello\r\n\r\nHi\r\n"
 		out := rewrite([]byte(literal), "hello@example.com", "new@example.com")
@@ -234,6 +248,9 @@ func TestTextWithoutHeadersStaysOutOfTheHeader(t *testing.T) {
 		"Backup failed\r\ndisk full\r\n",
 		"Backup failed\r\n\r\ndisk full\r\n",
 		"Backup failed\n",
+		"ERROR: disk full\r\n",
+		"2026-12-26T12:00:01Z backup started\r\n2026-12-26T12:05:00Z disk full\r\n",
+		"{\"level\":\"error\",\"msg\":\"disk full\"}\n",
 	} {
 		out := rewrite([]byte(literal), "hello@example.com", "new@example.com")
 		header, body := rfc822.Split(out)
@@ -295,5 +312,22 @@ func TestStrayLineInTheHeaderKeepsTheSender(t *testing.T) {
 	}
 	if h.Get("Subject") != "x" || string(body) != "body\r\n" {
 		t.Errorf("the message changed:\n%q", out)
+	}
+}
+
+func TestEmptyFieldsLeaveNothingBehind(t *testing.T) {
+	for _, field := range []string{"From", "From: A <a@example.org>\r\nReply-To", "Sender", "Message-Id", "DKIM-Signature"} {
+		for _, end := range []string{"\r\n", "\n"} {
+			literal := field + ":" + end + "Subject: x" + end + end + "body" + end
+			header, body := rfc822.Split(rewrite([]byte(literal), "hello@example.com", "new@example.com"))
+			for line := range strings.Lines(string(header)) {
+				if strings.HasPrefix(line, ":") {
+					t.Errorf("empty %s: the header has the line %q:\n%s", field, line, header)
+				}
+			}
+			if got, _ := rfc822.GetHeaderValue(header, "Subject"); got != "x" || string(body) != "body"+end {
+				t.Errorf("empty %s: the message changed:\n%s%s", field, header, body)
+			}
+		}
 	}
 }

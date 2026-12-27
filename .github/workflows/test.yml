@@ -51,6 +51,8 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 1
+          # Following a Bridge release tests the same commit twice in one run.
+          overwrite: true
 
   test-windows:
     runs-on: windows-latest

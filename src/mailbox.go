@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +23,8 @@ const (
 	statusOK = "ok"
 
 	removalGiveUp = 24 * time.Hour
+
+	slowestUpload = 64 << 10 // bytes per second
 )
 
 var errNotSignedIn = errors.New("not signed in, run: proton_mail_forwarder login")
@@ -138,7 +141,15 @@ func replaceFile(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	// Until the folder is synced, a power cut can bring the old file back. Windows can't sync a folder.
+	if dir, err := os.Open(filepath.Dir(path)); err == nil {
+		dir.Sync()
+		dir.Close()
+	}
+	return nil
 }
 
 type mailbox struct {
@@ -271,22 +282,28 @@ func (mb *mailbox) disconnect() {
 
 func isAuthError(err error) bool {
 	var apiErr *proton.APIError
-	return errors.As(err, &apiErr) && (apiErr.Status == 401 || apiErr.Status == 422 || apiErr.Code == proton.AuthRefreshTokenInvalid)
+	return errors.As(err, &apiErr) && apiErr.Code != proton.AppVersionBadCode && (apiErr.Status == 401 || apiErr.Status == 422 || apiErr.Code == proton.AuthRefreshTokenInvalid)
 }
 
 // check signs in from the saved session if needed, keeps it alive, tries the SMTP token, looks again for sent copies that were left and records the result for the healthcheck.
 func (mb *mailbox) check(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, mb.checkTimeout)
-	defer cancel()
-
-	if err := mb.acquire(ctx); err != nil {
+	wait, cancelWait := context.WithTimeout(ctx, mb.checkTimeout)
+	defer cancelWait()
+	if err := mb.acquire(wait); err != nil {
 		return err
 	}
 	defer mb.release()
 
-	err := mb.connect(ctx)
+	ctx, cancel := context.WithTimeout(ctx, mb.checkTimeout)
+	defer cancel()
+
+	// Stopping must not cut off a token refresh: Proton has replaced the token before its reply arrives.
+	signIn, cancelSignIn := context.WithTimeout(context.WithoutCancel(ctx), mb.checkTimeout)
+	defer cancelSignIn()
+
+	err := mb.connect(signIn)
 	if err == nil {
-		if _, err = mb.client.GetUser(ctx); err != nil && mb.deauthed.Load() {
+		if _, err = mb.client.GetUser(signIn); mb.deauthed.Load() && isAuthError(err) {
 			err = fmt.Errorf("%w (%v)", errNotSignedIn, err)
 		}
 	}
@@ -320,7 +337,8 @@ func (mb *mailbox) deliver(wait context.Context, recipients []string, literal []
 	}
 	defer mb.release()
 
-	ctx, cancel := context.WithTimeout(context.Background(), mb.deliveryTimeout)
+	upload := time.Duration(len(literal)/slowestUpload) * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), mb.deliveryTimeout+upload)
 	defer cancel()
 
 	id, err := mb.send(ctx, recipients, literal)
@@ -340,7 +358,7 @@ func (mb *mailbox) deliver(wait context.Context, recipients []string, literal []
 	case errors.Is(err, errRefused):
 	case errors.Is(err, errNotSignedIn), errors.Is(err, errTokenRefused), errors.Is(err, errEnvelopeRefused):
 		mb.setStatus(err)
-	case mb.deauthed.Load():
+	case mb.deauthed.Load() && isAuthError(err):
 		err = fmt.Errorf("%w (%v)", errNotSignedIn, err)
 		mb.setStatus(err)
 	default:
@@ -368,8 +386,9 @@ func (mb *mailbox) send(ctx context.Context, recipients []string, literal []byte
 	return id, mb.submission.send(ctx, addr.Email, rewrite(literal, mb.submission.sender, id))
 }
 
-// removeSentCopy deletes the copy Proton Mail keeps under Sent, tries again while it has not shown up, and then leaves it to check. A message Proton Mail did not confirm may have no copy, so it is forgotten instead.
+// removeSentCopy deletes the copy Proton Mail keeps under Sent, tries again while it has not shown up, and then leaves it to check. A message Proton Mail did not confirm may have no copy, so it is forgotten if the last look found none.
 func (mb *mailbox) removeSentCopy(id string, confirmed bool) {
+	keep := confirmed
 	for _, wait := range mb.removalWaits {
 		select {
 		case <-time.After(wait):
@@ -378,17 +397,19 @@ func (mb *mailbox) removeSentCopy(id string, confirmed bool) {
 			return
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), mb.checkTimeout)
-		found, err := mb.deleteSentCopy(ctx, id)
-		cancel()
+		found, err := mb.deleteSentCopy(id)
 		if err != nil {
 			log.Printf("remove the sent copy of %s: %v", id, err)
+			confirmed = confirmed && !found
 		} else if found {
 			return
 		}
+		keep = confirmed || err != nil
 	}
 	if confirmed {
 		log.Printf("the sent copy of %s is still under Sent, trying again later", id)
+	} else if keep {
+		log.Printf("a sent copy of %s may be under Sent, trying again later", id)
 	} else {
 		log.Printf("no sent copy of %s showed up", id)
 	}
@@ -398,7 +419,7 @@ func (mb *mailbox) removeSentCopy(id string, confirmed bool) {
 	case <-mb.stopping:
 		return
 	}
-	if confirmed {
+	if keep {
 		mb.unremoved[id] = mb.removing[id]
 		delete(mb.removing, id)
 		mb.setStatus(nil)
@@ -406,6 +427,19 @@ func (mb *mailbox) removeSentCopy(id string, confirmed bool) {
 		mb.forget(id)
 	}
 	mb.release()
+}
+
+// resumeRemovals goes on with the copies that may not exist after a restart. They can still show up, so one look by check isn't enough.
+func (mb *mailbox) resumeRemovals() {
+	mb.lock <- struct{}{}
+	defer mb.release()
+	for id, since := range mb.unremoved {
+		if time.Since(since) > removalGiveUp {
+			mb.removing[id] = since
+			delete(mb.unremoved, id)
+			mb.removals.Go(func() { mb.removeSentCopy(id, false) })
+		}
+	}
 }
 
 // retryRemovals looks again for the sent copies that were left, and gives up on those older than removalGiveUp. It needs the lock and a client.
@@ -421,12 +455,16 @@ func (mb *mailbox) retryRemovals(ctx context.Context) {
 	}
 }
 
-func (mb *mailbox) deleteSentCopy(ctx context.Context, id string) (bool, error) {
-	if err := mb.acquire(ctx); err != nil {
+func (mb *mailbox) deleteSentCopy(id string) (bool, error) {
+	wait, cancelWait := context.WithTimeout(context.Background(), mb.checkTimeout)
+	defer cancelWait()
+	if err := mb.acquire(wait); err != nil {
 		return false, err
 	}
 	defer mb.release()
 
+	ctx, cancel := context.WithTimeout(context.Background(), mb.checkTimeout)
+	defer cancel()
 	if err := mb.connect(ctx); err != nil {
 		return false, err
 	}
@@ -448,11 +486,22 @@ func (mb *mailbox) deleteCopy(ctx context.Context, id string) (bool, error) {
 	if len(ids) == 0 {
 		return false, nil
 	}
+	mb.expire(id)
 	if err := mb.client.DeleteMessage(ctx, ids...); err != nil {
 		return true, err
 	}
 	mb.forget(id)
 	return true, nil
+}
+
+// expire makes the next look that finds no copy the last one: a delete that fails or is cut off can still have removed it.
+func (mb *mailbox) expire(id string) {
+	for _, copies := range []map[string]time.Time{mb.removing, mb.unremoved} {
+		if since, ok := copies[id]; ok {
+			copies[id] = since.Add(-removalGiveUp)
+		}
+	}
+	mb.saveCopies()
 }
 
 func (mb *mailbox) forget(id string) {
@@ -473,7 +522,9 @@ func (mb *mailbox) saveCopies() {
 	}
 }
 
-// pickAddress takes the address a recipient names, or else the primary one, among the enabled addresses that receive mail.
+var plusTag = regexp.MustCompile(`\+[^@]*@`)
+
+// pickAddress takes the address a recipient names, with or without a +tag, or else the primary one, among the enabled addresses that receive mail.
 func pickAddress(addresses []proton.Address, recipients []string) (proton.Address, error) {
 	var primary *proton.Address
 
@@ -482,7 +533,7 @@ func pickAddress(addresses []proton.Address, recipients []string) (proton.Addres
 			continue
 		}
 		for _, rcpt := range recipients {
-			if strings.EqualFold(rcpt, addr.Email) {
+			if strings.EqualFold(rcpt, addr.Email) || strings.EqualFold(plusTag.ReplaceAllString(rcpt, "@"), addr.Email) {
 				return addr, nil
 			}
 		}

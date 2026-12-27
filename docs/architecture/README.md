@@ -17,10 +17,11 @@ The forwarder is a small SMTP server in one Go program. It puts the account's ad
 
 To reopen a decision, describe a concrete case where it causes a problem. Preferring another solution isn't enough.
 
-- Mail goes out through Proton's SMTP submission, without Proton Mail Bridge running in between. No import through the API and no direct delivery to Proton's MX.
+- [Mail goes out through Proton's SMTP submission, without Proton Mail Bridge running in between. No import through the API and no direct delivery to Proton's MX.](delivery.md)
 - Mail is sent from the account's own address. The original sender goes into Reply-To.
 - Updates come as new images. The program doesn't update itself, and releases have no prebuilt programs. Without Docker, build from source.
 - The key password is never stored in `session.json`.
 - The container runs as root, so a data folder that Docker creates on the host stays writable.
-- The copy under Sent is deleted for good, not moved to the trash.
+- [The copy under Sent is deleted for good, not moved to the trash.](delivery.md)
+- CI also runs the tests on Windows, because the forwarder can be built from source there.
 - A 554 reply changes no status. After a failed send, the healthcheck stays failed until the next hourly check.

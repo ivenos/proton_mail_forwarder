@@ -56,19 +56,6 @@ func (r *rawSMTP) cmd(format string, args ...any) (int, string) {
 	return r.reply()
 }
 
-func (r *rawSMTP) bdat(chunk string, last bool) (int, string) {
-	r.t.Helper()
-	suffix := ""
-	if last {
-		suffix = " LAST"
-	}
-	fmt.Fprintf(r.c.W, "BDAT %d%s\r\n%s", len(chunk), suffix, chunk)
-	if err := r.c.W.Flush(); err != nil {
-		r.t.Fatal(err)
-	}
-	return r.reply()
-}
-
 func (r *rawSMTP) data(literal string) (int, string) {
 	r.t.Helper()
 	if code, msg := r.cmd("DATA"); code != 354 {
@@ -310,37 +297,17 @@ func TestBodyArrivesUnchanged(t *testing.T) {
 	}
 }
 
-func TestChunkedMessageArrivesUnchanged(t *testing.T) {
+func TestChunkingIsNotOffered(t *testing.T) {
 	t.Parallel()
 	e := newTestEnv(t)
-	e.login()
 	r := dialRaw(t, e.serve())
 
-	if code, msg := r.cmd("EHLO client"); code != 250 || !strings.Contains(msg, "CHUNKING") {
+	code, msg := r.cmd("EHLO client")
+	if code != 250 || !strings.Contains(msg, "SIZE") {
 		t.Fatalf("EHLO gave %d %s", code, msg)
 	}
-	if code, msg := r.cmd("MAIL FROM:<shop@example.org>"); code != 250 {
-		t.Fatalf("MAIL gave %d %s", code, msg)
-	}
-	if code, msg := r.cmd("RCPT TO:<hello@example.com>"); code != 250 {
-		t.Fatalf("RCPT gave %d %s", code, msg)
-	}
-
-	header := "From: Shop <shop@example.org>\r\nSubject: Chunks\r\n\r\n"
-	body := "first\r\n.\r\n.dot\r\nQUIT\r\nno line end"
-	if code, msg := r.bdat(header+body[:9], false); code != 250 {
-		t.Fatalf("first BDAT gave %d %s", code, msg)
-	}
-	if code, msg := r.bdat(body[9:], true); code != 250 {
-		t.Fatalf("last BDAT gave %d %s", code, msg)
-	}
-
-	sent := e.submit.messages()
-	if len(sent) != 1 {
-		t.Fatalf("Proton Mail got %d messages, want 1", len(sent))
-	}
-	if _, got := rfc822.Split(sent[0]); string(got) != body+"\r\n" {
-		t.Errorf("body is %q", got)
+	if strings.Contains(msg, "CHUNKING") {
+		t.Errorf("EHLO offers CHUNKING:\n%s", msg)
 	}
 }
 
@@ -499,7 +466,7 @@ func TestMoreThanFiftyRecipientsAreRefused(t *testing.T) {
 	}
 }
 
-func TestTheEleventhConnectionWaitsForAFreeOne(t *testing.T) {
+func TestAConnectionAboveTheLimitWaitsForAFreeOne(t *testing.T) {
 	t.Parallel()
 	e := newTestEnv(t)
 	e.login()
@@ -526,13 +493,78 @@ func TestTheEleventhConnectionWaitsForAFreeOne(t *testing.T) {
 	r := bufio.NewReader(extra)
 	extra.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 	if _, err := r.ReadString('\n'); err == nil {
-		t.Fatal("an eleventh connection was served")
+		t.Fatal("a connection above the limit was served")
 	}
 
 	conns[0].Close()
 	extra.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := r.ReadString('\n'); err != nil {
 		t.Errorf("the connection was not served after one was freed: %v", err)
+	}
+}
+
+func TestIdleConnectionsDoNotKeepOtherAppsOut(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.login()
+	addr := e.serve()
+
+	for range 20 {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+	}
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := bufio.NewReader(conn).ReadString('\n'); err != nil {
+		t.Errorf("no greeting while 20 connections are idle: %v", err)
+	}
+}
+
+func TestAMessageAboveTheLimitWaitsForAnother(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.login()
+	addr := e.serve()
+
+	var open []*rawSMTP
+	for range 10 {
+		r := dialRaw(t, addr)
+		r.envelope()
+		if code, msg := r.cmd("DATA"); code != 354 {
+			t.Fatalf("DATA gave %d %s", code, msg)
+		}
+		open = append(open, r)
+	}
+	last := dialRaw(t, addr)
+	if code, msg := last.cmd("EHLO client"); code != 250 {
+		t.Fatalf("EHLO gave %d %s", code, msg)
+	}
+	done := make(chan int, 1)
+	go func() {
+		code, _ := last.cmd("MAIL FROM:<shop@example.org>")
+		done <- code
+	}()
+	select {
+	case code := <-done:
+		t.Fatalf("a message above the limit got %d", code)
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	open[0].c.Close()
+	select {
+	case code := <-done:
+		if code != 250 {
+			t.Errorf("got %d after a message was done", code)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("no reply after a message was done")
 	}
 }
 
@@ -550,34 +582,6 @@ func TestLinesLongerThanACommandArriveUnchanged(t *testing.T) {
 	sent := e.submit.messages()
 	if len(sent) != 1 || !bytes.Contains(sent[0], []byte("\r\nX-Long: "+long+"\r\n")) || !bytes.HasSuffix(sent[0], []byte("\r\n\r\n"+long+"\r\n")) {
 		t.Fatalf("Proton Mail got %d messages, the first of %d bytes", len(sent), len(bytes.Join(sent, nil)))
-	}
-}
-
-func TestTooLargeChunkedMessageIsRefused(t *testing.T) {
-	t.Parallel()
-	e := newTestEnv(t)
-	e.cfg.maxSize = 100
-	e.login()
-	r := dialRaw(t, e.serve())
-
-	if code, msg := r.cmd("EHLO client"); code != 250 {
-		t.Fatalf("EHLO gave %d %s", code, msg)
-	}
-	if code, msg := r.cmd("MAIL FROM:<shop@example.org>"); code != 250 {
-		t.Fatalf("MAIL gave %d %s", code, msg)
-	}
-	if code, msg := r.cmd("RCPT TO:<hello@example.com>"); code != 250 {
-		t.Fatalf("RCPT gave %d %s", code, msg)
-	}
-	chunk := "Subject: Big\r\n\r\n" + strings.Repeat("x", 60) + "\r\n"
-	if code, msg := r.bdat(chunk, false); code != 250 {
-		t.Fatalf("first BDAT gave %d %s", code, msg)
-	}
-	if code, msg := r.bdat(chunk, true); code != 552 {
-		t.Errorf("last BDAT gave %d %q, want 552", code, msg)
-	}
-	if got := len(e.submit.messages()); got != 0 {
-		t.Errorf("Proton Mail got %d messages", got)
 	}
 }
 
@@ -658,22 +662,6 @@ func TestASessionThatComesBackIsNoticedByTheNextCheck(t *testing.T) {
 			t.Fatal("no check ran after the login")
 		}
 		time.Sleep(50 * time.Millisecond)
-	}
-}
-
-func TestChunkedMessageExactlyAtTheSizeLimitIsAccepted(t *testing.T) {
-	t.Parallel()
-	e := newTestEnv(t)
-	e.cfg.maxSize = 200
-	e.login()
-	r := dialRaw(t, e.serve())
-	r.envelope()
-
-	if code, msg := r.bdat(literalOfSize(200), true); code != 250 {
-		t.Errorf("BDAT gave %d %q, want 250", code, msg)
-	}
-	if got := len(e.submit.messages()); got != 1 {
-		t.Errorf("Proton Mail got %d messages, want 1", got)
 	}
 }
 
@@ -759,7 +747,7 @@ func TestPipelinedSessionIsServed(t *testing.T) {
 }
 
 func TestSecondMailWithoutResetCountsOnce(t *testing.T) {
-	b := &backend{}
+	b := &backend{messages: make(chan struct{}, 1)}
 	s, err := b.NewSession(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -769,12 +757,12 @@ func TestSecondMailWithoutResetCountsOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if b.busy != 1 {
-		t.Errorf("%d sessions are busy after two MAIL commands, want 1", b.busy)
+	if len(b.messages) != 1 {
+		t.Errorf("%d sessions are busy after two MAIL commands, want 1", len(b.messages))
 	}
 	s.Reset()
-	if b.busy != 0 {
-		t.Errorf("%d sessions are busy after RSET, want 0", b.busy)
+	if len(b.messages) != 0 {
+		t.Errorf("%d sessions are busy after RSET, want 0", len(b.messages))
 	}
 	if err := s.Mail("shop@example.org", nil); err != nil {
 		t.Fatal(err)
@@ -782,8 +770,8 @@ func TestSecondMailWithoutResetCountsOnce(t *testing.T) {
 	if err := s.Logout(); err != nil {
 		t.Fatal(err)
 	}
-	if b.busy != 0 {
-		t.Errorf("%d sessions are busy after QUIT, want 0", b.busy)
+	if len(b.messages) != 0 {
+		t.Errorf("%d sessions are busy after QUIT, want 0", len(b.messages))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -858,6 +846,28 @@ func TestMessageWithBareLineFeedsArrivesWithCRLF(t *testing.T) {
 	}
 	if !bytes.HasSuffix(sent[0], []byte("\r\n\r\nline one\r\nline two\r\n")) {
 		t.Errorf("the body changed:\n%q", sent[0])
+	}
+}
+
+func TestLineThatStartsWithADotIsKept(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.login()
+	addr := e.serve()
+
+	for i, end := range []string{"\r\n", "\n"} {
+		r := dialRaw(t, addr)
+		r.envelope()
+		stuffed := strings.ReplaceAll("From: A <a@example.org>|Subject: x||<style>|..btn {}|..b {}||...c {}|</style>|", "|", end)
+		if end == "\n" {
+			stuffed += "\r\n"
+		}
+		if code, msg := r.data(stuffed); code != 250 {
+			t.Fatalf("%q: DATA gave %d %s", end, code, msg)
+		}
+		if got := e.submit.messages()[i]; !bytes.Contains(got, []byte("<style>\r\n.btn {}\r\n.b {}\r\n\r\n..c {}\r\n</style>")) {
+			t.Errorf("%q: got %q", end, got)
+		}
 	}
 }
 
