@@ -52,8 +52,10 @@ docker build -t proton_mail_forwarder:test .
 - The Go tests run against the fake Proton API from go-proton-api and a fake Proton Mail SMTP server. They need no Proton account:
 
 ```bash
-go test -race ./...
+go test -race -gcflags=github.com/ProtonMail/bcrypt=-race=false -gcflags=github.com/cronokirby/saferith=-race=false ./...
 ```
+
+- Without the two `-gcflags`, the race detector slows down the test logins so much that the run can hit Go's limit of 10 minutes.
 
 - The image test starts the container without a session and checks that it listens, refuses mail for now, reports itself unhealthy and stops cleanly:
 

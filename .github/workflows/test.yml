@@ -35,7 +35,8 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
       - name: Run tests
-        run: go test -race ./...
+        # Race checks inside these two packages take most of the 10 minutes go test allows.
+        run: go test -race -gcflags=github.com/ProtonMail/bcrypt=-race=false -gcflags=github.com/cronokirby/saferith=-race=false ./...
 
       - name: Build the binaries for the image
         env:
